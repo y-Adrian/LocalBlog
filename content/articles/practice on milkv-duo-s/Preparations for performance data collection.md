@@ -29,4 +29,26 @@ file /tmp/perf-build/perf
 perf version 5.10.4
 ```
 
-## 0.2 read 
+## 0.2 get CPU cycles for timestamping
+
+We obtain information about time and CPU cycles by reading registers.
+```c
+/*
+ * perf.h
+ */
+
+#ifndef PERF_H
+#define PERF_H
+
+#ifdef __GNUC__
+#define read_csr(reg) ({ unsigned long __tmp; \
+  asm volatile ("csrr %0, " #reg : "=r"(__tmp)); \
+  __tmp; })
+  
+#define rdtime() read_csr(time)
+#define rdcycle() read_csr(cycle)
+#define rdinstret() read_csr(instret)
+
+#endif /* PERF_H */
+```
+

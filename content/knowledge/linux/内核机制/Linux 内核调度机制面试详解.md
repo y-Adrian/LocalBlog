@@ -13,13 +13,13 @@ aliases:
 contentType: knowledge
 showArticleMeta: true
 ---
-# Linux 内核调度机制面试详解
+# 1 Linux 内核调度机制面试详解
 
 面试官问「Linux 调度」时，往往不是在背 **nice 范围**，而是看你能否串起：**进程状态 → 调度类 → CFS 账本 → 多核负载均衡 → 实时与反转 → 工程手段（绑核、cgroup）**。本篇按这条链展开；与 DPDK 绑核对照见 [[进程调度与绑核]]；切换成本见 [[深入了解上下文切换]]。
 
 ---
 
-## 1. 读完能带走什么
+## 1.1 读完能带走什么
 
 - 能画 **从定时器/阻塞到 `schedule()`** 的触发路径。  
 - 能解释 **CFS 为何没有固定时间片**、**vruntime** 与 **nice/权重** 的关系。  
@@ -29,15 +29,19 @@ showArticleMeta: true
 
 ---
 
-## 2. 调度器要解决什么问题
+## 1.2 What problems the scheduler solves
 
-| 约束 | 调度器要做的 |
-|------|----------------|
-| 多任务共享 CPU | 决定 **下一个运行谁** |
-| 不同重要程度 | 普通公平 vs **实时** vs **节能/后台** |
+A scheduler solves the problem of **deciding how to allocate resources to multiple tasks over time**, so that the system meets its goals as well as possible.
+
+**核心问题**：在有限的资源（CPU、内存、带宽、节点等）上，如何把多个待执行的任务合理的分配给可用的执行单元，并在尽可能满足各种约束和目标的前提下，让系统整体运行得更高效、公平、稳定。
+
+| 约束            | 调度器要做的                         |
+| ------------- | ------------------------------ |
+| 多任务共享 CPU     | 调度器做决策，决定 **下一个运行谁**           |
+| 不同重要程度        | 普通公平 vs **实时** vs **节能/后台**    |
 | 多核 SMP / NUMA | 每核 **运行队列（runqueue）** + **迁移** |
-| 阻塞与唤醒 | 睡眠任务出队；就绪任务入队 |
-| 内核可抢占（视配置） | 高优先级或 tick 时 **抢占** 当前任务 |
+| 阻塞与唤醒         | 睡眠任务出队；就绪任务入队                  |
+| 内核可抢占（视配置）    | 高优先级或 tick 时 **抢占** 当前任务       |
 
 ```mermaid
 flowchart TB
@@ -49,7 +53,7 @@ flowchart TB
 
 ---
 
-## 3. 进程状态与 task（面试必背）
+## 1.3 进程状态与 task（面试必背）
 
 Linux 用 `task_struct` 表示 **调度实体**；用户态 **线程** 与内核 **task** 基本 **1:1**（NPTL）。
 
@@ -73,7 +77,11 @@ ps -eo pid,stat,comm | head
 
 ---
 
-## 4. 调度类（sched_class）分层
+## 1.4 调度类（sched_class）分层
+
+A scheduling class is a technical term for a category that determines how the system's CPU allocates processing time to different processes.
+- **Priority Categories**: The kernel groups processes into classes, such as **Real-Time(RT)**, **System**, and **Time-Sharing(TS)**. Each class has its own rules for how much priority and time process gets.
+- **How it works**: Real-time processes generally have the highest priority and will run before any time-sharing processes. This allows critical system tasks to run predictably. The scheduler uses these classes to decide which process gets to use the CPU next.
 
 现代内核用 **调度类** 插件化；**优先级从高到低** 依次尝试选下一个任务：
 
@@ -87,14 +95,15 @@ flowchart TB
   STOP --> DL --> RT --> FAIR --> IDLE
 ```
 
-| 用户可见策略 | 调度类 | 典型场景 |
-|--------------|--------|----------|
-| **SCHED_OTHER** | CFS（公平类） | 默认普通进程 |
-| **SCHED_BATCH** | CFS 变种 | 批处理，降低抢占频率 |
-| **SCHED_IDLE** | CFS 变种 | 极低优先级后台 |
-| **SCHED_FIFO / SCHED_RR** | 实时类 | 工业控制、低延迟线程 |
-| **SCHED_DEADLINE** | 截止时间类 | 周期任务，带宽/周期约束 |
-| （内核）**stop / idle** | 专用 | 迁移、停机、空闲 CPU |
+
+| 用户可见策略                    | 调度类      | 典型场景         |
+| ------------------------- | -------- | ------------ |
+| **SCHED_OTHER**           | CFS（公平类） | 默认普通进程       |
+| **SCHED_BATCH**           | CFS 变种   | 批处理，降低抢占频率   |
+| **SCHED_IDLE**            | CFS 变种   | 极低优先级后台      |
+| **SCHED_FIFO / SCHED_RR** | 实时类      | 工业控制、低延迟线程   |
+| **SCHED_DEADLINE**        | 截止时间类    | 周期任务，带宽/周期约束 |
+| （内核）**stop / idle**       | 专用       | 迁移、停机、空闲 CPU |
 
 查看进程策略：
 
@@ -108,17 +117,17 @@ ps -o pid,cls,pri,ni,rtprio,cmd -p <pid>
 
 ---
 
-## 5. CFS：完全公平调度（核心）
+## 1.5 CFS：完全公平调度（核心）
 
 **完全公平调度（CFS，Completely Fair Scheduler）** 是 **SCHED_OTHER** 的默认实现（2.6.23+ 起取代 O(1) 成为普通进程主力）。
 
-### 5.1 设计目标
+### 1.5.1 设计目标
 
 - **长期** 按 **权重（weight）** 比例分配 CPU，而不是每人固定 10ms 片。  
 - **交互友好**：唤醒的任务有一定 **追赶** 机会（wakeup granularity）。  
-- **实现**：每 CPU 一棵 **红黑树（red-black tree）**，按 **`vruntime`（virtual runtime，虚拟运行时间）** 排序。
+- **实现**：每 CPU 一棵 **红黑树（red-black tree）**，按 **`vruntime`（virtual runtime，虚拟运行时间）** 排序。调度时，每次选取红黑树最左侧的节点，也就是虚拟运行时间最小的那个。
 
-### 5.2 vruntime 直觉（必考）
+### 1.5.2 vruntime 直觉（必考）
 
 **物理时间** $\Delta_{\text{exec}}$ 是任务实际在 CPU 上跑的时间；**vruntime 增量** 与 **nice 权重** 成反比：
 
@@ -142,7 +151,7 @@ flowchart LR
 
 与 [[进程调度与绑核#CFS 虚拟运行时间（vruntime，virtual runtime）怎么理解「欠账」]] 同一套类比；本篇偏面试展开。
 
-### 5.3 没有「固定时间片」意味着什么
+### 1.5.3 没有「固定时间片」意味着什么
 
 | 老思路（时间片轮转） | CFS |
 |----------------------|-----|
@@ -160,13 +169,16 @@ sysctl kernel.sched_min_granularity_ns
 sysctl kernel.sched_wakeup_granularity_ns
 ```
 
-### 5.4 nice 与静态优先级
+- `sched_latency_ns`： CFS 调度器的一个目标周期。表示理想情况下，让当前 CPU 上所有可运行进程都至少运行一次所需要的总时间。CFS 会在这个周期内公平分配 CPU 时间。可运行进程数量较少，每个进程分到的时间片就会变长；如果进程数量多到超过某个阈值，这个周期就会失效，转而用最小粒度来分配。*即使只有一个进程在运行，运行满这个时间之后，也会被调度一次*。
+- `sched_min_granularity_ns`： 最小调度粒度，这是 CFS 允许一个进程运行的最短时间，为了防止频繁抢占导致上下文切换开销过大。它和 `sched_latency_ns` 共同决定调度器能处理的最大“公平”进程数。可运行的进程数超过`sched_latency_ns` / `sched_min_granularity_ns` 的比值时，CFS 记忆不再保证每个进程能在目标周期中跑一次，而是改为让那个每个进程至少运行 `sched_min_granularity_ns` 这么长的时间。
+- `sched_wakeup_granularity_ns`：唤醒抢占粒度。当一个进程被唤醒时，它通常不会立刻抢占当前正在运行的进程。内核会要求这个被唤醒的进程拥有比当前进程多出至少这么多的虚拟运行时间优势，才允许发生抢占。这个参数用于抑制过度调度。如果设置的太小，唤醒抢占会变得非常频繁，虽然响应快，但是可能影响吞吐量。设置的太大，可能导致交互式任务响应变慢。它只是一个抢占判断阈值，并不代表进程被唤醒后实际能运行的最短时间。
+### 1.5.4 nice 与静态优先级
 
-| 概念 | 作用范围 |
-|------|----------|
-| **nice**（-20～19） | 主要影响 **CFS 权重** |
-| **static_prio / rt_priority** | **实时类** 用 1～99（数字越大优先级越高） |
-| **普通进程** | `ps` 里 PRI 多由 nice 推导展示，别和 RT 的 1～99 混谈 |
+| 概念                            | 作用范围                                    |
+| ----------------------------- | --------------------------------------- |
+| **nice**（-20～19）              | 主要影响 **CFS 权重**                         |
+| **static_prio / rt_priority** | **实时类** 用 1～99（数字越大优先级越高）               |
+| **普通进程**                      | `ps` 里 PRI 多由 nice 推导展示，别和 RT 的 1～99 混谈 |
 
 ```bash
 nice -n 10 ./work
@@ -175,20 +187,20 @@ renice -n -5 -p <pid>
 
 **权限**：降低 nice（提高优先级）通常需 **CAP_SYS_NICE** 或 root。
 
-### 5.5 CFS 带宽控制（cgroup）
+### 1.5.5 CFS 带宽控制（cgroup）
 
 除 nice 外，**cgroup v2** 的 `cpu.max` 可限制一组进程的 CPU 上限（面试常作「容器限 CPU」答法）。与 [[cgroup 使用指南]] 衔接。
 
 ---
 
-## 6. 实时调度：FIFO、RR、DEADLINE
+## 1.6 实时调度：FIFO、RR、DEADLINE
 
-### 6.1 SCHED_FIFO 与 SCHED_RR
+### 1.6.1 SCHED_FIFO 与 SCHED_RR
 
-| 策略 | 行为 |
-|------|------|
+| 策略             | 行为                         |
+| -------------- | -------------------------- |
 | **SCHED_FIFO** | 同优先级 **跑直到阻塞或主动让出**；无时间片轮转 |
-| **SCHED_RR** | 同优先级带 **时间片**；片用完排到同优先级队尾 |
+| **SCHED_RR**   | 同优先级带 **时间片**；片用完排到同优先级队尾  |
 
 - 实时优先级 **1～99**，**数值越大越优先**。  
 - **实时任务就绪时，可抢占 CFS 任务**。  
@@ -199,7 +211,7 @@ chrt -f 50 ./low_latency_thread   # FIFO priority 50
 chrt -r 30 ./rr_thread            # RR
 ```
 
-### 6.2 RT 带宽限制（必知）
+### 1.6.2 RT 带宽限制（必知）
 
 默认 **RT 不能占满所有 CPU**：
 
@@ -211,13 +223,13 @@ cat /proc/sys/kernel/sched_rt_period_us    # 如 1000000
 
 **面试答法**：「即使用 `chrt -f 99`，内核仍可能通过 **sched_rt_runtime_us** 防止 RT 占死整机。」
 
-### 6.3 SCHED_DEADLINE（加分项）
+### 1.6.3 SCHED_DEADLINE（加分项）
 
 **截止时间调度（SCHED_DEADLINE）**：任务声明 **周期、运行时间、截止时间**（类似 sporadic task 模型）；调度器用 **EDF（Earliest Deadline First）** 思想选任务。适合 **有严格周期约束** 的实时任务；与 FIFO「一直跑」不同。
 
 ---
 
-## 7. 何时调用 schedule()（触发点）
+## 1.7 何时调用 schedule()（触发点）
 
 | 触发 | 例子 |
 |------|------|
@@ -242,9 +254,9 @@ sequenceDiagram
 
 ---
 
-## 8. 多核：runqueue 与负载均衡
+## 1.8 多核：runqueue 与负载均衡
 
-### 8.1 每 CPU 一个 runqueue
+### 1.8.1 每 CPU 一个 runqueue
 
 - **CFS**：每 CPU `cfs_rq`，本地红黑树。  
 - **RT**：每 CPU `rt_rq`。  
@@ -261,27 +273,27 @@ flowchart TB
   CPU2 <-->|迁移任务| LB
 ```
 
-### 8.2 负载均衡（面试简答）
+### 1.8.2 负载均衡（面试简答）
 
 - **何时**：定时器、空闲 CPU 找活、唤醒时 **wake_affine** 尝试放在缓存友好的 CPU。  
 - **迁移什么**：可运行任务；**注意** 迁移有 **cache 冷** 成本。  
 - **绑核后**：`taskset` / `cpuset` / `isolcpus` 限制迁移范围 → DPDK/低抖动常用。
 
-### 8.3 NUMA（加分）
+### 1.8.3 NUMA（加分）
 
 - 内存本地性：任务尽量在 **分配内存的 NUMA 节点** 上跑。  
 - `numactl --membind`、`lscpu` 看拓扑；与 [[knowledge/网络与DPDK/教程/DPDK 教程 4：Offload、Flow、NUMA、IOVA 与性能剖析]] 对照。
 
 ---
 
-## 9. CPU 亲和性与隔离
+## 1.9 CPU 亲和性与隔离
 
-| 手段 | 作用 |
-|------|------|
-| **`sched_setaffinity` / `taskset`** | 限制任务能在哪些 CPU 上跑 |
-| **cgroup cpuset** |  cgroup 级 CPU/内存节点集合 |
-| **`isolcpus=` 启动参数** | 将 CPU 从 **通用 CFS 负载均衡** 中隔离，专供指定任务 |
-| `nohz_full` | 空闲核减少 tick 中断（低抖动） |
+| 手段                                  | 作用                                 |
+| ----------------------------------- | ---------------------------------- |
+| **`sched_setaffinity` / `taskset`** | 限制任务能在哪些 CPU 上跑                    |
+| **cgroup cpuset**                   | cgroup 级 CPU/内存节点集合                |
+| **`isolcpus=` 启动参数**                | 将 CPU 从 **通用 CFS 负载均衡** 中隔离，专供指定任务 |
+| `nohz_full`                         | 空闲核减少 tick 中断（低抖动）                 |
 
 实践命令见 [[进程调度与绑核#绑核与隔离]]。
 
@@ -289,14 +301,14 @@ flowchart TB
 
 ---
 
-## 10. 优先级反转、饿死与对策
+## 1.10 优先级反转、饿死与对策
 
-### 10.1 饿死（starvation）
+### 1.10.1 饿死（starvation）
 
 - **CFS**：极低 nice 或 CPU 密集型长期占满，他人 **响应变慢**，但 RT 带宽与唤醒机制仍会给机会。  
 - **SCHED_FIFO**：同优先级或更高 RT **一直就绪** → 低优先级 **永远轮不到** → 真饿死。
 
-### 10.2 优先级反转（priority inversion）
+### 1.10.2 优先级反转（priority inversion）
 
 **高优先级 H** 等锁，锁在 **低优先级 L** 手里，**中优先级 M** 抢占 L → H 被 M 间接阻塞。经典 **火星探路者** 案例。
 
@@ -313,7 +325,7 @@ flowchart TB
 
 ---
 
-## 11. 内核抢占与 PREEMPT_RT（简述）
+## 1.11 内核抢占与 PREEMPT_RT（简述）
 
 | 配置倾向 | 含义 |
 |----------|------|
@@ -326,7 +338,7 @@ flowchart TB
 
 ---
 
-## 12. 与驱动、中断的关系（嵌入式常问）
+## 1.12 与驱动、中断的关系（嵌入式常问）
 
 | 上下文 | 能否睡眠 / 调度 |
 |--------|------------------|
@@ -341,7 +353,7 @@ flowchart TB
 
 ---
 
-## 13. 现场验证命令（面试加分）
+## 1.13 现场验证命令（面试加分）
 
 ```bash
 # 拓扑与隔离
@@ -365,38 +377,38 @@ cat /sys/kernel/debug/sched/domains/cpu*/domain*/flags
 
 ---
 
-## 14. 高频面试题速答
+## 1.14 高频面试题速答
 
-### 14.1 概念类
+### 1.14.1 概念类
 
-| 问题 | 参考答案要点 |
-|------|----------------|
-| Linux 默认用什么调度？ | **CFS** + **SCHED_OTHER** |
-| CFS 如何选下一个任务？ | 可运行实体中 **vruntime 最小**（红黑树最左） |
-| nice 作用？ | 改 **权重**，不是固定时间片 |
-| 进程和线程调度区别？ | Linux **调度 task**；线程是共享地址空间的 task |
-| 用户态如何影响调度？ | `nice`/`renice`、`chrt`、`sched_setaffinity`、`sched_yield` |
-| 上下文切换谁做？ | `schedule()` 选 next → `context_switch` 保存/恢复寄存器与必要时换地址空间 |
+| 问题             | 参考答案要点                                                   |
+| -------------- | -------------------------------------------------------- |
+| Linux 默认用什么调度？ | **CFS** + **SCHED_OTHER**                                |
+| CFS 如何选下一个任务？  | 可运行实体中 **vruntime 最小**（红黑树最左）                            |
+| nice 作用？       | 改 **权重**，不是固定时间片                                         |
+| 进程和线程调度区别？     | Linux **调度 task**；线程是共享地址空间的 task                        |
+| 用户态如何影响调度？     | `nice`/`renice`、`chrt`、`sched_setaffinity`、`sched_yield` |
+| 上下文切换谁做？       | `schedule()` 选 next → `context_switch` 保存/恢复寄存器与必要时换地址空间 |
 
-### 14.2 对比类
+### 1.14.2 对比类
 
-| 问题 | 参考答案要点 |
-|------|----------------|
-| CFS vs 实时？ | RT **先于** CFS；FIFO 可占满 CPU 直到阻塞 |
-| 自愿切换 vs 抢占？ | 阻塞 vs tick/唤醒/更高优先级 **need_resched** |
-| 负载均衡好坏？ | 提高利用率 vs **cache 冷、迁移成本** |
-| O(1) 调度器为何被 CFS 取代？ | O(1) 常数优化交互差；CFS **公平模型** 更简单可扩展 |
+| 问题                  | 参考答案要点                               |
+| ------------------- | ------------------------------------ |
+| CFS vs 实时？          | RT **先于** CFS；FIFO 可占满 CPU 直到阻塞      |
+| 自愿切换 vs 抢占？         | 阻塞 vs tick/唤醒/更高优先级 **need_resched** |
+| 负载均衡好坏？             | 提高利用率 vs **cache 冷、迁移成本**            |
+| O(1) 调度器为何被 CFS 取代？ | O(1) 常数优化交互差；CFS **公平模型** 更简单可扩展     |
 
-### 14.3 场景类
+### 1.14.3 场景类
 
-| 问题 | 参考答案要点 |
-|------|----------------|
-| 延迟抖动大怎么查？ | `isolcpus`、`nohz_full`、中断亲和、避免 RT 误用、看 **cyclictest** |
-| D 状态很多？ | 块层/驱动 **不可中断 IO**，查存储与驱动，不是调度器 bug |
-| 火星探路者类问题？ | **优先级反转** → PI/天花板、缩短持锁 |
-| 容器 CPU 限流？ | cgroup **cpu.max** / shares，与 nice 不同层 |
+| 问题         | 参考答案要点                                                |
+| ---------- | ----------------------------------------------------- |
+| 延迟抖动大怎么查？  | `isolcpus`、`nohz_full`、中断亲和、避免 RT 误用、看 **cyclictest** |
+| D 状态很多？    | 块层/驱动 **不可中断 IO**，查存储与驱动，不是调度器 bug                    |
+| 火星探路者类问题？  | **优先级反转** → PI/天花板、缩短持锁                               |
+| 容器 CPU 限流？ | cgroup **cpu.max** / shares，与 nice 不同层                |
 
-### 14.4 代码/内核类（进阶）
+### 1.14.4 代码/内核类（进阶）
 
 | 问题 | 参考答案要点 |
 |------|----------------|
@@ -406,7 +418,7 @@ cat /sys/kernel/debug/sched/domains/cpu*/domain*/flags
 
 ---
 
-## 15. 常见误区（主动澄清加分）
+## 1.15 常见误区（主动澄清加分）
 
 | 误区 | 正解 |
 |------|------|
@@ -418,7 +430,7 @@ cat /sys/kernel/debug/sched/domains/cpu*/domain*/flags
 
 ---
 
-## 16. 与站内其他文章的分工
+## 1.16 与站内其他文章的分工
 
 | 文章 | 侧重 |
 |------|------|
@@ -430,7 +442,7 @@ cat /sys/kernel/debug/sched/domains/cpu*/domain*/flags
 
 ---
 
-## 17. 复习检查清单
+## 1.17 复习检查清单
 
 - [ ] 能不看笔记画出 **sched_class 顺序** 与 **CFS 选任务规则**  
 - [ ] 能解释 **vruntime** 与 **nice** 的三句话模型  

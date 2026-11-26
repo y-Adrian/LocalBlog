@@ -26,7 +26,7 @@ Performance counter stats for './samples/samples_extra/bin/cvi_sample_detector_y
 Here is `0.850 GHz`, something feels a bit off. 
 I recall that the official website stating that this board's core RISC-V CPU up to 1GHz. Is there anything wrong?
 
-## 0.2 Figure out what the current frequency this board has
+## 0.2 Figure out what is the current frequency of this board
 
 I checked `/sys/kernel/debug/clk/clk_summary` file:
 ```bash

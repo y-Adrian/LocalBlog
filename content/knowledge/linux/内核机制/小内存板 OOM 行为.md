@@ -12,13 +12,13 @@ contentType: knowledge
 showArticleMeta: true
 ---
 
-# 小内存板 OOM 行为
+# 1 小内存板 OOM 行为
 
 嵌入式设备常见 256MiB ~ 1GiB 内存，在运行多个服务时容易触发 **OOM（Out-Of-Memory，内存不足）**。理解 OOM killer 的工作原理，才能在设备上做出正确的保护策略。
 
 ---
 
-## 1. OOM killer 是什么
+## 1.1 OOM killer 是什么
 
 当系统可用内存耗尽，无法满足新的内存分配请求时，内核会启动 **OOM killer**：
 
@@ -40,11 +40,11 @@ flowchart TB
 
 ---
 
-## 2. OOM score：谁最先被杀
+## 1.2 OOM score：谁最先被杀
 
 内核给每个进程计算一个 **oom_score**（0～1000），分数越高越先被杀。
 
-### 2.1 分数计算逻辑
+### 1.2.1 分数计算逻辑
 
 ```text
 oom_score 基于：
@@ -67,7 +67,7 @@ for pid in /proc/[0-9]*; do
 done | sort -rn | head -20
 ```
 
-### 2.2 oom_score_adj：人工干预
+### 1.2.2 oom_score_adj：人工干预
 
 `oom_score_adj` 是你能控制的旋钮（范围 -1000 ～ +1000）：
 
@@ -103,7 +103,7 @@ echo 800 > /proc/$(pgrep cache_worker)/oom_score_adj
 
 ---
 
-## 3. OOM 触发时的 dmesg 日志解读
+## 1.3 OOM 触发时的 dmesg 日志解读
 
 OOM 发生后，`dmesg` 会输出大量信息。以下是典型格式及解读：
 
@@ -152,7 +152,7 @@ dmesg | grep -E "Out of memory|Killed process|anon-rss"
 
 ---
 
-## 4. 压测触发 OOM（开发/调试用）
+## 1.4 压测触发 OOM（开发/调试用）
 
 在开发板上故意触发 OOM，观察系统行为：
 
@@ -188,9 +188,9 @@ gcc -o /tmp/oom_test /tmp/oom_test.c && /tmp/oom_test
 
 ---
 
-## 5. 缓解策略
+## 1.5 缓解策略
 
-### 5.1 cgroup 内存限制（最佳实践）
+### 1.5.1 cgroup 内存限制（最佳实践）
 
 用 cgroup 给每个服务设内存上限，让 OOM 精准触发在**指定服务**上，而不是随机杀进程：
 
@@ -207,7 +207,7 @@ echo $SERVICE_PID > /sys/fs/cgroup/my_service/cgroup.procs
 
 详见 [[knowledge/linux/内核机制/cgroup 使用指南]]。
 
-### 5.2 调整 overcommit 策略
+### 1.5.2 调整 overcommit 策略
 
 内核的 **内存超分（overcommit）** 策略决定是否允许分配超过实际物理内存的虚拟内存：
 
@@ -227,7 +227,7 @@ echo 80 > /proc/sys/vm/overcommit_ratio
 
 > `overcommit_memory=2` 会导致 malloc 在内存不足时直接返回 NULL，而不是等到使用时 OOM kill——这样应用有机会优雅处理内存不足，而不是被强制杀死。
 
-### 5.3 zram（压缩内存）
+### 1.5.3 zram（压缩内存）
 
 小内存板没有足够磁盘做 swap 时，**zram** 用 CPU 换内存：
 
@@ -249,7 +249,7 @@ zramctl
 
 **权衡**：压缩比通常 2~3x，但占用 CPU；对 CPU 较忙的嵌入式设备需实测。
 
-### 5.4 减少内存占用
+### 1.5.4 减少内存占用
 
 | 手段 | 说明 |
 |------|------|
@@ -266,7 +266,7 @@ mount -o remount,size=32M /tmp
 
 ---
 
-## 6. 实际记录模板
+## 1.6 实际记录模板
 
 | 总 RAM | 触发 OOM 场景 | 被杀进程（score） | anon-rss | 措施 |
 |--------|---------------|-------------------|----------|------|
@@ -275,7 +275,7 @@ mount -o remount,size=32M /tmp
 
 ---
 
-## 7. 监控告警（提前发现内存压力）
+## 1.7 监控告警（提前发现内存压力）
 
 ```bash
 # 实时查看内存水位
@@ -291,7 +291,7 @@ fi
 
 ---
 
-## 延伸阅读
+## 1.8 延伸阅读
 
 - [[knowledge/linux/内核机制/kmalloc 与 vmalloc]]
 - [[knowledge/linux/内核机制/cgroup 使用指南]]

@@ -14,7 +14,7 @@ contentType: knowledge
 showArticleMeta: true
 ---
 
-# Linux 中断机制详解
+# 1 Linux 中断机制详解
 
 若要把 Linux 中断理解透，需要同时握住 **四条线**：
 
@@ -28,7 +28,7 @@ showArticleMeta: true
 
 ---
 
-## 1. 异常与中断：别混为一谈
+## 1.1 异常与中断：别混为一谈
 
 | 类型 | 触发 | 与指令流关系 | 典型例子 |
 |------|------|--------------|----------|
@@ -56,9 +56,9 @@ flowchart TB
 
 ---
 
-## 2. 硬件路径：从引脚到 CPU
+## 1.2 硬件路径：从引脚到 CPU
 
-### 2.1 经典模型
+### 1.2.1 经典模型
 
 ```text
 设备 ──IRQ 线──► 中断控制器 (PIC/GIC) ──► CPU 的 nIRQ/FIQ 输入
@@ -74,7 +74,7 @@ flowchart TB
   - **SGI**（Software Generated Interrupt）：核间 **IPI**（调度、TLB shootdown、`smp_call_function`）。
 - **x86**：本地 **APIC** + IOAPIC/MSI，概念类似：向量号 + 掩码 + 亲和性。
 
-### 2.2 设备树里的中断
+### 1.2.2 设备树里的中断
 
 ```dts
 ethernet: mac@fe200000 {
@@ -86,7 +86,7 @@ ethernet: mac@fe200000 {
 - `interrupts` 单元格经 `interrupt-parent` 解析成控制器的 **hwirq** + 触发类型（电平/边沿）。  
 - 内核再映射为全局 **Linux IRQ 号**（`virq`）。驱动通常先通过 `platform_get_irq()` / `of_irq_get()` 取得 `virq`，再传给 `request_irq()`；不要把 GIC 手册里的 SPI 编号直接当作 `request_irq()` 参数（多数平台有 **irq_domain** 做映射）。
 
-### 2.3 电平 vs 边沿
+### 1.2.3 电平 vs 边沿
 
 | 触发 | 行为 | 驱动注意 |
 |------|------|----------|
@@ -97,7 +97,7 @@ ethernet: mac@fe200000 {
 
 ---
 
-## 3. CPU 进入中断时做了什么（架构层）
+## 1.3 CPU 进入中断时做了什么（架构层）
 
 以 **AArch64 EL1** 为例（直觉与 ARM32/x86 相通）：
 
@@ -110,7 +110,7 @@ ethernet: mac@fe200000 {
 
 ---
 
-## 4. Linux 通用 IRQ 子系统
+## 1.4 Linux 通用 IRQ 子系统
 
 现代内核用 **分层** 描述中断，便于 DT / ACPI / 多控制器：
 
@@ -130,7 +130,7 @@ ethernet: mac@fe200000 {
 | **irqaction** | 驱动注册的 handler + `dev_id` + `flags` |
 | **irq_domain** | 设备树/ACPI 中断解析与映射 |
 
-### 4.1 共享中断 IRQF_SHARED
+### 1.4.1 共享中断 IRQF_SHARED
 
 多条设备可共享一根 IRQ 线（如 PCI legacy IRQ）：
 
@@ -138,7 +138,7 @@ ethernet: mac@fe200000 {
 - 硬件触发时 **链上每个 handler** 被调用，返回 `IRQ_HANDLED` / `IRQ_NONE` 表示是否认领。  
 - handler 必须 **快速区分** 是否自己的设备，避免误 ack。
 
-### 4.2 threaded IRQ 与 IRQF_ONESHOT
+### 1.4.2 threaded IRQ 与 IRQF_ONESHOT
 
 ```c
 request_threaded_irq(irq, hard_handler, thread_fn, flags, name, dev);
@@ -153,7 +153,7 @@ request_threaded_irq(irq, hard_handler, thread_fn, flags, name, dev);
 
 ---
 
-## 5. 内核里的「中断处理栈」：硬中断 → 软中断 → 进程
+## 1.5 内核里的「中断处理栈」：硬中断 → 软中断 → 进程
 
 Linux 把异步工作拆成 **多层**，优先级与可阻塞性不同：
 
@@ -171,32 +171,32 @@ flowchart TB
   KT --> RT
 ```
 
-### 5.1 硬中断（Hard IRQ）
+### 1.5.1 硬中断（Hard IRQ）
 
 - 执行 **驱动注册的 top half**（或 GIC 封装后的 `handle_level_irq` 等）。  
 - `in_interrupt()` 为真；`local_irq_disable()` 时 **本 CPU 不响应可屏蔽 IRQ**（细节见嵌套章）。  
 - **不可睡眠**，见 [[为什么 ISR 不能睡眠]]。
 
-### 5.2 软中断（Softirq）
+### 1.5.2 软中断（Softirq）
 
 - **内核预定义的 10 类**（如 `NET_RX`、`BLOCK`、`TIMER`），用于 **极热路径**（网络收包历史上大量在 softirq）。  
 - 在 **硬中断返回前或返回路径** 上执行 `irq_exit()` → `invoke_softirq()`。  
 - 仍 **不可睡眠**；与硬中断共享「原子侧」约束。  
 - **同一 softirq 可在多 CPU 并行**（如 NET_RX），需 per-CPU 数据或锁。
 
-### 5.3 tasklet
+### 1.5.3 tasklet
 
 - 基于 **TASKLET_SOFTIRQ** 的「单实例」软中断：  
   - **同一 tasklet 不会并行**（即使多核）。  
   - 比 workqueue 轻，仍 **不可睡眠**。  
 - 新代码更倾向 **threaded IRQ** 或 **workqueue**，但读老驱动必见 tasklet。
 
-### 5.4 workqueue
+### 1.5.4 workqueue
 
 - 把函数放到 **内核线程（进程上下文）** 执行 → **可睡眠**。  
 - 系统默认 `system_wq` 或自定义 `alloc_workqueue`。
 
-### 5.5 对照总表
+### 1.5.5 对照总表
 
 | 层次 | 谁触发 | 可睡眠 | 可抢占（典型） | 延迟 |
 |------|--------|--------|----------------|------|
@@ -209,7 +209,7 @@ flowchart TB
 
 ---
 
-## 6. 观测：/proc/interrupts 与亲和性
+## 1.6 观测：/proc/interrupts 与亲和性
 
 ```bash
 cat /proc/interrupts
@@ -238,11 +238,11 @@ echo 1 > /sys/class/net/eth0/device/irq/42/smp_affinity_list
 
 ---
 
-## 7. 中断嵌套：深度专题
+## 1.7 中断嵌套：深度专题
 
 「嵌套」分 **硬件嵌套** 与 **Linux 软件嵌套**，很多人只想到前者。
 
-### 7.1 硬件嵌套：更高优先级 IRQ 打断当前 ISR
+### 1.7.1 硬件嵌套：更高优先级 IRQ 打断当前 ISR
 
 **GIC** 支持 **优先级分组**：
 
@@ -266,7 +266,7 @@ echo 1 > /sys/class/net/eth0/device/irq/42/smp_affinity_list
 
 **x86**：通过 **中断优先级** 与 **IF 标志**（可屏蔽中断）实现类似效果；**NMI** 等不可屏蔽。
 
-### 7.2 软件关中断：`local_irq_disable` 与嵌套
+### 1.7.2 软件关中断：`local_irq_disable` 与嵌套
 
 驱动常用：
 
@@ -291,7 +291,7 @@ spin_unlock_irqrestore(&lock, flags);
 - **不会** 被普通硬中断打断（同 CPU）；  
 - 因此 **持 spinlock_irqsave 时** 更绝不能让出 CPU（睡眠），否则可能 **死锁**（见 [[knowledge/linux/内核机制/内核同步机制总览]]）。
 
-### 7.3 中断栈（IRQ stack）
+### 1.7.3 中断栈（IRQ stack）
 
 为避免 **嵌套中断耗尽** 被中断进程的内核栈，许多架构有 **per-CPU 中断栈**：
 
@@ -301,7 +301,7 @@ spin_unlock_irqrestore(&lock, flags);
 
 **深刻点**：你看到 `current` 仍指向 **被打断的进程**，但 **SP 可能已在 irq stack**——这是「中断上下文不是独立 task」的硬件体现。
 
-### 7.4 Linux 的 `in_irq()` / `in_softirq()` / `preempt_count`
+### 1.7.4 Linux 的 `in_irq()` / `in_softirq()` / `preempt_count`
 
 内核用 **preempt_count** 等字段标记当前上下文：
 
@@ -318,7 +318,7 @@ spin_unlock_irqrestore(&lock, flags);
 2. 硬中断 A 返回前触发 **softirq** → `in_softirq()` 真，**仍不可睡眠**。  
 3. softirq 运行时仍可能被更高优先级硬中断打断；它的关键限制是 **自己不可睡眠**，且不能假设拥有进程上下文。
 
-### 7.5 软中断与硬中断的「逻辑嵌套」
+### 1.7.5 软中断与硬中断的「逻辑嵌套」
 
 典型顺序（`irq_exit` 路径）：
 
@@ -334,7 +334,7 @@ leave hardirq handler
 **副作用**：softirq 处理过久 → **`softirq` 占用 CPU** → 用户态与 **ksoftirqd** 饥饿，表现为 **ping 抖动、SSH 卡顿**。  
 调优：`/proc/sys/net/core/dev_weight`、`ksoftirqd` CPU 占用、**NAPI 预算**。
 
-### 7.6 threaded IRQ 下的「嵌套」心智模型
+### 1.7.6 threaded IRQ 下的「嵌套」心智模型
 
 ```text
 硬中断（极短）→ wake threaded handler
@@ -346,7 +346,7 @@ leave hardirq handler
 - **thread_fn** 是 **普通内核线程**，可被 **调度器抢占**，与 **硬中断嵌套** 是两套机制。  
 - `IRQF_ONESHOT` 保证 **thread_fn 跑完前** 线保持 masked，避免电平 IRQ **重入风暴**。
 
-### 7.7 嵌套与锁：一张决策表
+### 1.7.7 嵌套与锁：一张决策表
 
 | 场景 | 推荐 |
 |------|------|
@@ -358,7 +358,7 @@ leave hardirq handler
 
 **错误示范**：在 ISR 里 `mutex_lock` → 若进程持锁被 ISR 打断 → **死锁**。
 
-### 7.8 中断嵌套深度与调试
+### 1.7.8 中断嵌套深度与调试
 
 - **ftrace**：`irqsoff`、`preemptoff` 追踪 **关中断时长**。  
 - **/proc/interrupts** 计数异常飙高 → **风暴** 或 **未 ack**。  
@@ -371,7 +371,7 @@ cat /sys/kernel/debug/tracing/events/irq/enable
 
 ---
 
-## 8. 延迟预算：从中断到业务
+## 1.8 延迟预算：从中断到业务
 
 建立 **数量级** 直觉（因平台而异）：
 
@@ -386,7 +386,7 @@ cat /sys/kernel/debug/tracing/events/irq/enable
 
 ---
 
-## 9. 驱动作者的「中断契约」清单
+## 1.9 驱动作者的「中断契约」清单
 
 - [ ] 电平触发：**先清源** 再 `eoi`，或 ONESHOT + threaded  
 - [ ] top half **< 几十微秒**（无 `printk` 洪水、无 `mdelay`）  
@@ -398,7 +398,7 @@ cat /sys/kernel/debug/tracing/events/irq/enable
 
 ---
 
-## 10. 与站内其他笔记的关系
+## 1.10 与站内其他笔记的关系
 
 ```text
 体系结构入门 (异常/中断硬件)
@@ -415,7 +415,7 @@ Linux 中断机制详解 (本文)
 
 ---
 
-## 11. 小结：一张总图
+## 1.11 小结：一张总图
 
 ```mermaid
 flowchart TB
@@ -448,7 +448,7 @@ flowchart TB
 
 ---
 
-## 延伸阅读
+## 1.12 延伸阅读
 
 - [[为什么 ISR 不能睡眠]]
 - [[knowledge/linux/学习路径/中断与下半部机制]]

@@ -18,13 +18,13 @@ modified: 2026-10-12
 
 **范围**：以 Linux 6.12 的通用 DMA API 为参照。厂商 BSP 应对照其内核文档和设备手册；文中的硬件提交与完成处理是时序说明，不是可直接加载的驱动。
 
-## 读完能解决什么
+## 0.1 读完能解决什么
 
 - 区分 CPU 虚拟地址、物理地址和设备 DMA 地址。
 - 判断何时使用一致性映射（coherent mapping），何时使用流式映射（streaming mapping）。
 - 按“准备 → 交给设备 → 确认完成 → 回收”检查驱动，而不是只检查 API 是否成对。
 
-## 1. 设备拿到的地址是什么
+## 0.2 设备拿到的地址是什么
 
 ```mermaid
 flowchart LR
@@ -38,13 +38,13 @@ CPU 使用 `void *`；设备使用 `dma_addr_t`。输入输出内存管理单元
 
 映射 API 还可能处理缓存维护和地址可达性，例如借助反弹缓冲区（bounce buffer）。它不只是“把地址换个类型”。参见 [DMA 地址说明](https://docs.kernel.org/6.12/core-api/dma-api-howto.html#cpu-and-dma-addresses)。
 
-## 2. 先确认设备能访问哪些地址
+## 0.3 先确认设备能访问哪些地址
 
 初始化时按硬件支持的位宽调用 `dma_set_mask_and_coherent(dev, DMA_BIT_MASK(bits))`，检查返回值。`bits` 来自设备寻址能力，不能为了分配成功随意填 64。
 
 若描述符只能存 32 位地址、载荷地址支持 64 位，应分别设置 coherent mask 和 streaming mask。映射成功后仍要按寄存器或描述符格式写入地址，避免高位被截断。相关接口见 [DMA API](https://docs.kernel.org/6.12/core-api/dma-api.html#part-ic-dma-addressing-limitations)。
 
-## 3. 两种映射如何分工
+## 0.4 两种映射如何分工
 
 | 维度 | 一致性映射 | 流式映射 |
 |---|---|---|
@@ -71,7 +71,7 @@ sequenceDiagram
 
 `dma_wmb()` 不是“等待 DMA 完成”。图中的屏障用于共享 DMA 内存；是否需要 MMIO 读回等步骤取决于设备。参见 [内核内存屏障中的 DMA 示例](https://docs.kernel.org/6.12/core-api/wrappers/memory-barriers.html)。
 
-## 4. 流式映射：所有权比函数名字更重要
+## 0.5 流式映射：所有权比函数名字更重要
 
 方向以设备为参照：`DMA_TO_DEVICE` 是设备读内存，`DMA_FROM_DEVICE` 是设备写内存；双方都写的情况才考虑 `DMA_BIDIRECTIONAL`。
 
@@ -91,7 +91,7 @@ stateDiagram-v2
 
 例如 RX 缓冲区映射为 `DMA_FROM_DEVICE`，CPU 接管后可以读取数据，但不要在此映射协议下随意修改载荷。若协议要求 CPU 和设备都写，应重新评估方向。
 
-### 一次 TX 的审查顺序
+### 0.5.1 一次 TX 的审查顺序
 
 1. 用可用于该映射 API 的分配方式取得缓冲区，填入完整载荷。
 2. `dma_map_single(dev, buf, len, DMA_TO_DEVICE)`，用 `dma_mapping_error()` 判断失败。
@@ -101,7 +101,7 @@ stateDiagram-v2
 
 **超时是“还没有观察到完成”，不是“设备已停止”。** 超时清理必须先执行设备的停止或复位流程，并确认 DMA 已静止，再 unmap/free。否则设备可能写入已被分配给其他对象的内存。这是驱动生命周期的设计约束，需结合设备手册判断。
 
-## 5. 缓冲区与 scatter-gather
+## 0.6 缓冲区与 scatter-gather
 
 `dma_map_single()` 不接受任意虚拟地址。常见可用来源包括适当的 `kmalloc()` 分配；栈、模块静态区、直接传入的 `vmalloc()` 地址都不能当作通用单段 DMA 缓冲区。还需避免 CPU 数据与设备数据共享同一缓存行（cache line），尤其在非一致性平台上。
 
@@ -112,7 +112,7 @@ stateDiagram-v2
 
 提交硬件时按返回段数遍历 `sg_dma_address()` 和 `sg_dma_len()`；unmap 和 `dma_sync_sg_*` 使用原始 `nents`。不要把这两个计数混用。参见 [流式 DMA 与 SG API](https://docs.kernel.org/6.12/core-api/dma-api.html#part-id-streaming-dma-mappings)。
 
-## 6. 设备树声明与硬件事实
+## 0.7 设备树声明与硬件事实
 
 `dma-coherent` 描述设备 DMA 的硬件一致性属性，不能通过添加它让非一致性的设备“变成一致性”。`dma-ranges` 描述总线 DMA 地址窗口的转换，也不能替代正确的 DMA mask。
 
@@ -120,7 +120,7 @@ stateDiagram-v2
 
 板级检查至少包括：设备手册中的寻址位宽、总线路径、IOMMU 配置、BSP 的 DMA 实现。RISC-V、ARM 或 x86 的架构名称本身不能证明某个外设具备一致性。
 
-## 7. 排障：从协议到映射
+## 0.8 排障：从协议到映射
 
 | 现象 | 优先核查 | 可收集的证据 |
 |---|---|---|
@@ -132,7 +132,7 @@ stateDiagram-v2
 
 实践时记录 `uname -r`、设备型号、BSP 版本、DMA 位宽和 IOMMU 状态。先在受控环境检查一笔传输的 map/提交/完成/unmap 顺序，再增加并发。预期证据是每笔传输均有对应完成与回收记录；不要把本篇当作已在某块开发板实测通过的结果。
 
-## 相关条目
+## 0.9 相关条目
 
 - [[knowledge/linux/内核机制/MMU 与 IOMMU 案例串联]]
 - [[knowledge/linux/内核机制/如何通过虚拟地址查找物理地址]]
